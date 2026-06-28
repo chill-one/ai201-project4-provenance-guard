@@ -35,6 +35,7 @@ def index():
                 "certificates_lookup": "GET /certificates/<creator_id>",
                 "dashboard": "GET /dashboard",
                 "log": "GET /log",
+                "ui": "GET /ui",
             },
         }
     )

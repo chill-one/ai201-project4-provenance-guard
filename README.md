@@ -55,6 +55,8 @@ stretch features:
 - per-IP submission rate limiting: `10 per minute` and `100 per day`
 - provenance certificate request, approval, lookup, and verified-human badge
 - `content_type: "image_metadata"` submissions
+- browser UI at `GET /ui` for text, text-file, image-metadata submissions, score
+  display, appeals, and dashboard access
 - `GET /dashboard` analytics view with detection pattern, appeal rate, average
   confidence, content types, recent submissions, and appeals
 - `GET /log`
@@ -113,6 +115,16 @@ curl -s -X POST http://localhost:5000/submit \
 
 Open `http://127.0.0.1:5000/dashboard` after generating a few submissions to see
 the analytics dashboard.
+
+Browser UI:
+
+```text
+http://127.0.0.1:5000/ui
+```
+
+The UI can score pasted text, read text files into the form, submit image
+captions and metadata, show individual signal scores, submit appeals, and link to
+the dashboard. It does not upload or inspect raw image pixels.
 
 Audit log demo:
 

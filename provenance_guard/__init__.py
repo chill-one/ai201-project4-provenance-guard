@@ -11,6 +11,7 @@ from provenance_guard.routes.certificates import certificates_bp
 from provenance_guard.routes.dashboard import dashboard_bp
 from provenance_guard.routes.logs import logs_bp
 from provenance_guard.routes.submissions import submissions_bp
+from provenance_guard.routes.ui import ui_bp
 
 
 def create_app(test_config=None):
@@ -40,6 +41,7 @@ def create_app(test_config=None):
     app.register_blueprint(appeals_bp)
     app.register_blueprint(certificates_bp)
     app.register_blueprint(dashboard_bp)
+    app.register_blueprint(ui_bp)
     app.register_blueprint(logs_bp)
 
     return app
