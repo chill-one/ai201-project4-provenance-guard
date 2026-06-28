@@ -30,8 +30,8 @@ semantic/style judgment         sentence/vocabulary stats      generic/template 
       | groq ai_probability,         | stylometry ai_probability,   | lexical ai_probability,
       | confidence, rationale        | confidence, metrics          | confidence, matched patterns
       +--------------+---------------+---------------+--------------+
-                                                     |
-                                                     v
+                     |                               
+                     V                               
 Ensemble confidence scoring
 50% Groq + 30% stylometry + 20% lexical patterns
                      |
@@ -159,6 +159,89 @@ semantic judgment, one is measurable text structure, and one is phrase-level
 pattern matching. They can disagree; disagreement is a reason to return an
 uncertain label rather than force a binary verdict.
 
+### Signal Output Shapes
+
+Each signal returns a normalized object so the scoring layer can combine them
+without knowing signal-specific internals:
+
+```json
+{
+  "ai_probability": 0.0,
+  "confidence": 0.0,
+  "details": {}
+}
+```
+
+Signal-specific details:
+
+| Signal | Output fields |
+| --- | --- |
+| Groq LLM classifier | `ai_probability` from `0.0` to `1.0`, `confidence` from `0.0` to `1.0`, and `details` with model name, rationale, and evidence strings. |
+| Stylometric heuristics | `ai_probability` from `0.0` to `1.0`, `confidence` from `0.5` to `0.9`, and `details.metrics` for word count, sentence count, sentence uniformity, type-token ratio, repetition ratio, punctuation density, and punctuation variety. |
+| Lexical pattern detector | `ai_probability` from `0.0` to `1.0`, `confidence` from `0.5` to `0.85`, and `details.matched_patterns` listing generic phrases or template markers found in the content. |
+
+Required baseline combination:
+
+```text
+baseline_ai_probability = (0.65 * groq_llm.ai_probability) + (0.35 * stylometry.ai_probability)
+```
+
+Stretch ensemble combination:
+
+```text
+ensemble_ai_probability = (0.50 * groq_llm.ai_probability)
+                        + (0.30 * stylometry.ai_probability)
+                        + (0.20 * lexical_patterns.ai_probability)
+```
+
+The final `confidence_score` shown to the user is:
+
+```text
+confidence_score = max(ai_probability, 1 - ai_probability)
+```
+
+That means confidence is the system's confidence in the selected direction, not
+just confidence that something is AI-generated.
+
+## Uncertainty Representation
+
+A score near `0.50` means the signals are mixed or weak. A confidence score of
+`0.60` means the system only leans 60/40 toward one side, so the reader should
+see an uncertain label instead of a strong AI or human claim. A confidence score
+near `0.95` means the combined signals strongly agree in one direction.
+
+Raw signal outputs are mapped into a calibrated `ai_probability` by weighting
+the signal `ai_probability` values. The output is then mapped into labels with
+asymmetric thresholds:
+
+| Combined AI probability | Result | Label category |
+| --- | --- | --- |
+| `>= 0.85` | `likely_ai` | High-confidence AI |
+| `> 0.25` and `< 0.85` | `uncertain` | Mixed or weak evidence |
+| `<= 0.25` | `likely_human` | High-confidence human |
+
+The AI threshold is intentionally high because a false positive against a human
+creator is more harmful than leaving a suspicious post uncertain. The system is
+validated with test inputs that should produce different scores: generic,
+template-like prose should score higher for AI probability; personal,
+idiosyncratic writing should score lower; short or mixed examples should remain
+uncertain.
+
+## Transparency Label Design
+
+The label variants are written before implementation so the code can match them
+exactly:
+
+| Variant | Result | Exact text |
+| --- | --- | --- |
+| High-confidence AI | `likely_ai` | `"Provenance Guard: This work is likely AI-generated. The detection score is {confidence_percent}% confidence. The creator may appeal this label."` |
+| High-confidence human | `likely_human` | `"Provenance Guard: This work is likely human-created. The detection score is {confidence_percent}% confidence."` |
+| Uncertain | `uncertain` | `"Provenance Guard: Authorship is uncertain. The detection signals were mixed or not strong enough, with {confidence_percent}% confidence. This should not be treated as an AI-generated label."` |
+
+These labels avoid internal terms like "classifier output" or "logit." The
+uncertain label is intentionally different text, not just the high-confidence
+label with a lower number.
+
 ## False Positive Walkthrough
 
 False positive scenario: a human writer submits a polished poem that is wrongly
@@ -178,6 +261,40 @@ updates the submission status to `under_review`, and writes an audit event that
 keeps the appeal attached to the original decision. A human reviewer can then see
 the original score, signal details, label, and appeal reason in the log or
 dashboard.
+
+## Appeals Workflow
+
+Who can appeal: the creator who submitted the content can appeal by providing
+the original `submission_id`, matching `creator_id`, and a free-text `reason`.
+The system rejects appeals for unknown submissions and rejects appeals where the
+creator ID does not match the original submission.
+
+On appeal receipt, the system inserts an appeal record with status
+`under_review`, updates the original submission status to `under_review`, and
+writes an `appeal_submitted` audit event. The audit event stores the appeal
+reason alongside the original attribution result, confidence score, AI
+probability, transparency label, and signal details.
+
+A human reviewer opening the appeal queue sees the submission ID, creator ID,
+title, content excerpt, original result, confidence score, individual signal
+scores, transparency label text, appeal reason, appeal timestamp, and current
+status. The reviewer does not need to rerun classification before deciding what
+to do next.
+
+## Anticipated Edge Cases
+
+1. A poem with heavy repetition and simple vocabulary may be misclassified as
+   AI-generated because stylometry will see low vocabulary diversity and repeated
+   structure, even when repetition is an intentional human artistic choice.
+2. A polished academic or grant-style paragraph by a human may trigger the
+   lexical pattern detector because formal writing often uses transitions like
+   "overall," "it is important to note," or "this highlights."
+3. Very short submissions, such as a two-line caption or haiku, provide too
+   little evidence for sentence variance, type-token ratio, or phrase matching.
+   These should usually remain uncertain.
+4. AI-generated text that has been heavily edited by a human may look less
+   uniform and may avoid generic phrases, causing all signals to produce weaker
+   AI evidence.
 
 ## API Surface Sketch
 
@@ -239,6 +356,89 @@ description or caption, and optional `metadata` stores structured fields such as
 tool name, upload source, declared creation method, or alt text. The detection
 pipeline still evaluates normalized text, but audit logs preserve the original
 content type and metadata.
+
+## AI Tool Plan
+
+### M3: Submission Endpoint + First Signal
+
+Spec sections to provide to the AI tool:
+
+- `## Architecture`
+- `## Architecture Narrative`
+- `## Detection Signal Decisions`
+- `### Signal Output Shapes`
+- `## API Surface Sketch`
+
+Request to the AI tool:
+
+Generate a Flask app skeleton with `POST /submit`, JSON validation, SQLite
+initialization, and the first detection signal function for the Groq LLM
+classifier. The endpoint should accept `creator_id`, `content`, and optional
+`title`, then return structured JSON with `submission_id`, first signal output,
+and placeholder fields for the later combined result.
+
+Verification before moving on:
+
+- Submit a personal human-style paragraph and confirm the endpoint returns JSON.
+- Submit generic AI-style prose and confirm the first signal returns an
+  `ai_probability` and `confidence`.
+- Confirm validation rejects missing `creator_id` or missing `content`.
+- Confirm no transparency label is finalized until scoring rules from M4 are
+  implemented.
+
+### M4: Second Signal + Confidence Scoring
+
+Spec sections to provide to the AI tool:
+
+- `## Detection Signal Decisions`
+- `### Signal Output Shapes`
+- `## Uncertainty Representation`
+- `## Architecture`
+
+Request to the AI tool:
+
+Generate the stylometric signal function and scoring logic. The signal should
+measure sentence length variance, type-token ratio, repetition, and punctuation
+variety. The scoring layer should combine signal outputs with the documented
+weights, compute `ai_probability`, compute `confidence_score`, and map scores to
+`likely_ai`, `likely_human`, or `uncertain`.
+
+Verification before moving on:
+
+- Use one generic AI-style sample and one personal human-style sample and confirm
+  they produce noticeably different confidence scores.
+- Confirm an ambiguous or short sample lands in the `uncertain` range.
+- Confirm `0.51` and `0.70` do not produce a high-confidence AI label.
+- Confirm `>= 0.85` maps to `likely_ai` and `<= 0.25` maps to `likely_human`.
+
+### M5: Production Layer
+
+Spec sections to provide to the AI tool:
+
+- `## Transparency Label Design`
+- `## Appeals Workflow`
+- `## Anticipated Edge Cases`
+- `## Architecture`
+- `## API Surface Sketch`
+
+Request to the AI tool:
+
+Generate label-building logic, `POST /appeals`, structured audit logging,
+submission status updates, and rate limiting for `POST /submit`. The appeal
+endpoint should capture creator reasoning, verify creator ownership, update the
+submission status to `under_review`, and log the appeal with the original
+classification decision.
+
+Verification before moving on:
+
+- Confirm all three transparency labels are reachable with controlled scoring
+  inputs.
+- Submit an appeal and confirm the response includes creator reasoning and
+  original decision details.
+- Confirm the original submission status changes to `under_review`.
+- Confirm `GET /log` shows at least one decision event and one appeal event with
+  timestamps, result, confidence score, and label text.
+- Trigger the rate limit and confirm the API returns `429`.
 
 ## Components
 
