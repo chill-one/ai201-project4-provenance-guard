@@ -37,6 +37,37 @@ python -m unittest
 
 The default SQLite database is stored under Flask's `instance/` directory.
 
+## Current Milestone 3 Checkpoint
+
+The current source implements the Milestone 3 slice:
+
+- `POST /submit`
+- first detection signal: Groq LLM when `GROQ_API_KEY` is set, with a local
+  fallback for offline development
+- structured SQLite audit logging
+- `GET /log`
+
+The stretch API sections below document planned later work. In the current M3
+code, certificate endpoints, appeals, second/third signals, and analytics are
+not wired yet.
+
+Milestone 3 curl test:
+
+```bash
+curl -s -X POST http://localhost:5000/submit \
+  -H "Content-Type: application/json" \
+  -d '{"text": "The sun dipped below the horizon, painting the sky in hues of amber and rose. I sat on the porch, coffee in hand, watching the neighborhood slowly go quiet.", "creator_id": "test-user-1"}' | python -m json.tool
+```
+
+Expected response fields include `content_id`, `attribution`, `confidence`,
+`label`, and `signal_1`. The same `content_id` is written to the audit log.
+
+Audit log demo:
+
+```bash
+curl -s http://localhost:5000/log | python -m json.tool
+```
+
 ## Architecture Narrative
 
 A submitted piece of work enters through `POST /submit` with `creator_id`,
