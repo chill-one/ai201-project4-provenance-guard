@@ -5,6 +5,8 @@ from flask import Flask
 
 from provenance_guard.config import DEFAULT_DATABASE_NAME
 from provenance_guard.db import close_db, init_db
+from provenance_guard.extensions import limiter
+from provenance_guard.routes.appeals import appeals_bp
 from provenance_guard.routes.logs import logs_bp
 from provenance_guard.routes.submissions import submissions_bp
 
@@ -26,11 +28,14 @@ def create_app(test_config=None):
         os.makedirs(database_dir, exist_ok=True)
 
     app.teardown_appcontext(close_db)
+    limiter.init_app(app)
+    app.extensions["provenance_guard_limiter"] = limiter
 
     with app.app_context():
         init_db()
 
     app.register_blueprint(submissions_bp)
+    app.register_blueprint(appeals_bp)
     app.register_blueprint(logs_bp)
 
     return app

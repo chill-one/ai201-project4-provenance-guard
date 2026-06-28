@@ -4,9 +4,12 @@ from datetime import datetime, timezone
 from flask import Blueprint, current_app, jsonify, request
 
 from provenance_guard.audit import write_audit_entry
+from provenance_guard.db import insert_submission
+from provenance_guard.extensions import limiter
 from provenance_guard.labels import build_transparency_label
 from provenance_guard.scoring import combine_signals
 from provenance_guard.signals.groq_signal import run_llm_signal
+from provenance_guard.signals.lexical_patterns import run_lexical_pattern_signal
 from provenance_guard.signals.stylometry import run_stylometric_signal
 from provenance_guard.validation import normalize_text
 
@@ -18,9 +21,11 @@ def index():
     return jsonify(
         {
             "service": "Provenance Guard",
-            "milestone": "M4 multi-signal confidence scoring",
+            "milestone": "Three-signal ensemble detection",
             "endpoints": {
                 "submit": "POST /submit",
+                "appeal": "POST /appeal",
+                "appeals": "POST /appeals",
                 "log": "GET /log",
             },
         }
@@ -28,6 +33,7 @@ def index():
 
 
 @submissions_bp.post("/submit")
+@limiter.limit("10 per minute;100 per day")
 def submit():
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
@@ -44,7 +50,10 @@ def submit():
 
     groq_signal = run_llm_signal(text, current_app.config["GROQ_API_KEY"])
     stylometry_signal = run_stylometric_signal(text)
-    classification = combine_signals(groq_signal, stylometry_signal)
+    lexical_pattern_signal = run_lexical_pattern_signal(text)
+    classification = combine_signals(
+        groq_signal, stylometry_signal, lexical_pattern_signal
+    )
     content_id = str(uuid.uuid4())
     timestamp = utc_now()
 
@@ -63,16 +72,33 @@ def submit():
         "ai_probability": ai_probability,
         "llm_score": groq_signal["llm_score"],
         "stylometry_score": stylometry_signal["ai_probability"],
+        "lexical_pattern_score": lexical_pattern_signal["ai_probability"],
         "label": label,
         "status": "classified",
+        "appeal_filed": False,
         "signals": {
             "groq_llm": groq_signal,
             "stylometry": stylometry_signal,
+            "lexical_patterns": lexical_pattern_signal,
         },
         "scoring": {
             "weights": classification["weights"],
         },
     }
+    insert_submission(
+        {
+            "content_id": content_id,
+            "creator_id": creator_id,
+            "title": title,
+            "attribution": attribution,
+            "confidence": confidence,
+            "ai_probability": ai_probability,
+            "label": label,
+            "status": "classified",
+            "payload": entry,
+            "timestamp": timestamp,
+        }
+    )
     write_audit_entry(entry)
 
     return (
@@ -101,9 +127,16 @@ def submit():
                     "confidence": stylometry_signal["confidence"],
                     "details": stylometry_signal["details"],
                 },
+                "signal_3": {
+                    "name": "lexical_patterns",
+                    "ai_probability": lexical_pattern_signal["ai_probability"],
+                    "confidence": lexical_pattern_signal["confidence"],
+                    "details": lexical_pattern_signal["details"],
+                },
                 "signals": {
                     "groq_llm": groq_signal,
                     "stylometry": stylometry_signal,
+                    "lexical_patterns": lexical_pattern_signal,
                 },
                 "scoring": {
                     "weights": classification["weights"],

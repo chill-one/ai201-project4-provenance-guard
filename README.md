@@ -37,21 +37,23 @@ python -m unittest
 
 The default SQLite database is stored under Flask's `instance/` directory.
 
-## Current Milestone 4 Checkpoint
+## Current Ensemble Checkpoint
 
-The current source implements the Milestone 4 slice:
+The current source implements the Milestone 4 pipeline plus the stretch ensemble
+signal:
 
 - `POST /submit`
 - first detection signal: Groq LLM when `GROQ_API_KEY` is set, with a local
   fallback for offline development
 - second detection signal: stylometric heuristics
-- combined confidence scoring using `65% Groq + 35% stylometry`
+- third detection signal: lexical pattern detection
+- ensemble confidence scoring using
+  `50% Groq + 30% stylometry + 20% lexical patterns`
 - structured SQLite audit logging
 - `GET /log`
 
-The stretch API sections below document planned later work. In the current M4
-code, certificate endpoints, appeals, third signal, and analytics are not wired
-yet.
+The stretch API sections below document planned later work. Certificate
+endpoints, appeals, analytics, and multi-modal support are not wired yet.
 
 Milestone 4 curl test:
 
@@ -62,9 +64,10 @@ curl -s -X POST http://localhost:5000/submit \
 ```
 
 Expected response fields include `content_id`, `attribution`, `confidence`,
-`confidence_score`, `ai_probability`, `label`, `signal_1`, `signal_2`, and
-`signals`. The same `content_id` is written to the audit log with both
-individual signal scores.
+`confidence_score`, `ai_probability`, `label`, `signal_1`, `signal_2`,
+`signal_3`, and `signals.lexical_patterns`. The same `content_id` is written to
+the audit log with `llm_score`, `stylometry_score`, and
+`lexical_pattern_score`.
 
 Audit log demo:
 
