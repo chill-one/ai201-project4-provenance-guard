@@ -55,6 +55,33 @@ If a creator contests the result, `POST /appeals` verifies that the creator owns
 the original submission, records the reason, updates the submission status to
 `under_review`, and logs the appeal with the original decision.
 
+## Component Organization
+
+The code can be refactored into smaller components for readability. The intended
+ownership is:
+
+| File | Components |
+| --- | --- |
+| `app.py` | Minimal Flask entrypoint. |
+| `provenance_guard/__init__.py` | App factory, route registration, database initialization, and limiter setup. |
+| `provenance_guard/config.py` | Model names, rate limits, database path, thresholds, and signal weights. |
+| `provenance_guard/db.py` | SQLite connection, schema, and database helpers. |
+| `provenance_guard/labels.py` | Transparency label templates and label builder. |
+| `provenance_guard/scoring.py` | Signal weighting, confidence calculation, and result thresholds. |
+| `provenance_guard/audit.py` | Audit event creation and serialization. |
+| `provenance_guard/validation.py` | Request validation, normalization, and JSON error helpers. |
+| `provenance_guard/routes/submissions.py` | `POST /submit` and root service metadata endpoint. |
+| `provenance_guard/routes/appeals.py` | `POST /appeals` and appeal status updates. |
+| `provenance_guard/routes/logs.py` | `GET /log` audit-log endpoint. |
+| `provenance_guard/routes/dashboard.py` | `GET /dashboard` HTML review page. |
+| `provenance_guard/signals/groq_signal.py` | Groq LLM classifier. |
+| `provenance_guard/signals/stylometry.py` | Stylometric heuristic scorer. |
+| `provenance_guard/signals/fallback_signal.py` | Local development fallback signal. |
+| `provenance_guard/templates/dashboard.html` | Dashboard template. |
+| `tests/test_routes.py` | Endpoint, validation, appeal, audit, dashboard, and rate-limit tests. |
+| `tests/test_scoring.py` | Threshold, confidence, and label tests. |
+| `tests/test_signals.py` | Signal-specific tests. |
+
 ## API
 
 | Endpoint | Accepts | Returns |

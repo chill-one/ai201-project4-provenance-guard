@@ -152,6 +152,33 @@ dashboard.
 | SQLite store | Persists submissions, signal details, appeals, and audit events. |
 | Dashboard | Simple HTML view for recent decisions and appeal status. |
 
+## Proposed File Organization
+
+The current implementation can be refactored into smaller files for readability.
+This is the intended component ownership if the code is split:
+
+| File | Components that belong there |
+| --- | --- |
+| `app.py` | Minimal entrypoint that imports `create_app()` and runs the Flask app. |
+| `provenance_guard/__init__.py` | Flask app factory, config loading, route registration, database initialization, and Flask-Limiter setup. |
+| `provenance_guard/config.py` | Shared constants such as Groq model name, rate limits, database path, thresholds, and signal weights. |
+| `provenance_guard/db.py` | SQLite connection handling, schema creation, and low-level database helpers. |
+| `provenance_guard/labels.py` | Transparency label templates and label-building logic. |
+| `provenance_guard/scoring.py` | Signal weighting, AI probability combination, confidence calculation, and final result thresholds. |
+| `provenance_guard/audit.py` | Audit event creation and audit event serialization. |
+| `provenance_guard/validation.py` | JSON body validation, required string normalization, optional string normalization, and error helpers. |
+| `provenance_guard/routes/submissions.py` | `POST /submit` and the root service metadata endpoint. |
+| `provenance_guard/routes/appeals.py` | `POST /appeals`, appeal ownership checks, status update coordination, and appeal responses. |
+| `provenance_guard/routes/logs.py` | `GET /log` audit-log response logic. |
+| `provenance_guard/routes/dashboard.py` | `GET /dashboard` query and HTML rendering logic. |
+| `provenance_guard/signals/groq_signal.py` | Groq LLM classification request, response parsing, and Groq-specific error handling. |
+| `provenance_guard/signals/stylometry.py` | Sentence, vocabulary, repetition, and punctuation heuristic scoring. |
+| `provenance_guard/signals/fallback_signal.py` | Local development fallback used when Groq is missing or unavailable. |
+| `provenance_guard/templates/dashboard.html` | Dashboard HTML currently embedded in Python. |
+| `tests/test_routes.py` | Endpoint behavior tests for submit, appeals, log, dashboard, validation, and rate limits. |
+| `tests/test_scoring.py` | Threshold, confidence, and label behavior tests. |
+| `tests/test_signals.py` | Stylometric signal and Groq fallback tests. |
+
 ## Data Model
 
 ```text
