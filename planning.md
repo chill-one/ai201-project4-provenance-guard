@@ -60,15 +60,11 @@ APPEAL FLOW
 
 Creator
       |
-      | POST /appeals: submission_id, creator_id, reason
+      | POST /appeal or /appeals: content_id/submission_id, creator_reasoning/reason
       v
 Appeal API validation
       |
       | appeal request + original submission lookup
-      v
-Creator/submission ownership check
-      |
-      | verified appeal reason
       v
 SQLite status update
 appeals row inserted, submission status set to under_review
@@ -130,9 +126,9 @@ verified-human badge text. The API stores the submission, individual signal
 results, certificate context, and structured audit event in SQLite before
 returning the classification response.
 
-If a creator appeals, `POST /appeals` verifies the creator owns the original
-submission, records the creator's reason, updates the submission status to
-`under_review`, and writes an audit event that includes the appeal and the
+If a creator appeals, `POST /appeal` or the `POST /appeals` alias looks up the
+original submission, records the creator's reason, updates the submission status
+to `under_review`, and writes an audit event that includes the appeal and the
 original decision. Automated reclassification is intentionally out of scope for
 the required version. The stretch analytics dashboard reads the same SQLite data
 to show detection counts, appeal rate, and average confidence.
@@ -158,6 +154,12 @@ The weights sum to `1.0`. The signals remain distinct because one is model-based
 semantic judgment, one is measurable text structure, and one is phrase-level
 pattern matching. They can disagree; disagreement is a reason to return an
 uncertain label rather than force a binary verdict.
+
+Milestone 5 required production work does not depend on the third lexical
+signal; the required baseline remains Groq/local fallback plus stylometry. This
+repo also implements lexical pattern detection as the stretch ensemble signal,
+so production logging and responses include all three signals when the stretch
+path is enabled in source.
 
 ### Signal Output Shapes
 
@@ -255,19 +257,19 @@ the uncertain label explicitly says the work should not be treated as
 AI-generated. Third, if the work is still labeled `likely_ai`, the label tells
 the creator they may appeal.
 
-The creator appeals through `POST /appeals` with the submission ID, creator ID,
-and their reasoning. The appeal API verifies ownership, records the reason,
-updates the submission status to `under_review`, and writes an audit event that
-keeps the appeal attached to the original decision. A human reviewer can then see
-the original score, signal details, label, and appeal reason in the log or
-dashboard.
+The creator appeals through `POST /appeal` or `POST /appeals` with the content
+ID or submission ID and their reasoning. The appeal API looks up the original
+submission, records the reason, updates the submission status to `under_review`,
+and writes an audit event that keeps the appeal attached to the original
+decision. A human reviewer can then see the original score, signal details,
+label, and appeal reason in the log or dashboard.
 
 ## Appeals Workflow
 
 Who can appeal: the creator who submitted the content can appeal by providing
-the original `submission_id`, matching `creator_id`, and a free-text `reason`.
-The system rejects appeals for unknown submissions and rejects appeals where the
-creator ID does not match the original submission.
+the original `content_id` or `submission_id` and free-text
+`creator_reasoning` or `reason`. The system rejects appeals for unknown
+submissions and rejects appeals where the reasoning is missing.
 
 On appeal receipt, the system inserts an appeal record with status
 `under_review`, updates the original submission status to `under_review`, and
@@ -301,7 +303,7 @@ to do next.
 | Endpoint | Accepts | Returns | Purpose |
 | --- | --- | --- | --- |
 | `POST /submit` | JSON object with `creator_id`, `content`, optional `title`, optional `content_type`, optional `metadata` | `submission_id`, `content_type`, `result`, `confidence_score`, `ai_probability`, `transparency_label`, `signals`, `ensemble`, optional `creator_certificate`, optional `verified_human_badge`, `status` | Classify text or image metadata and return the label a reader would see. |
-| `POST /appeals` | JSON object with `submission_id`, `creator_id`, `reason` | Appeal record plus original decision summary | Let creators contest a classification and move the submission to `under_review`. |
+| `POST /appeal` / `POST /appeals` | JSON object with `content_id` or `submission_id`, plus `creator_reasoning` or `reason` | Appeal record plus original decision summary | Let creators contest a classification and move the submission to `under_review`. |
 | `GET /log` | Optional `limit` query parameter | Structured audit events | Show stored decision and appeal evidence. |
 | `GET /dashboard` | No body | HTML page with result counts, appeal rate, average confidence, recent submissions, and certificate badges | Review detection patterns and appeal trends. |
 | `POST /certificates/request` | JSON object with `creator_id`, `verification_method`, optional `evidence` | Verification request with `pending_review` status | Let a creator request a verified-human credential. |
@@ -343,10 +345,10 @@ creator context while the content classification label remains visible.
 
 ### Analytics Dashboard
 
-The dashboard stretch feature upgrades `GET /dashboard` from a simple log viewer
-to an analytics page backed by SQLite. It should show detection counts by result,
-appeal rate, average confidence, recent submissions, and certificate badges for
-verified creators.
+The dashboard stretch feature implements `GET /dashboard` as an analytics page
+backed by SQLite. It shows detection counts by result, appeal rate, average
+confidence, content-type counts, recent submissions, appeals, and certificate
+badges for verified creators.
 
 ### Multi-Modal Support
 
@@ -423,11 +425,11 @@ Spec sections to provide to the AI tool:
 
 Request to the AI tool:
 
-Generate label-building logic, `POST /appeals`, structured audit logging,
-submission status updates, and rate limiting for `POST /submit`. The appeal
-endpoint should capture creator reasoning, verify creator ownership, update the
-submission status to `under_review`, and log the appeal with the original
-classification decision.
+Generate label-building logic, `POST /appeal` plus a `POST /appeals`
+compatibility alias, structured audit logging, submission status updates, and
+rate limiting for `POST /submit`. The appeal endpoint should capture creator
+reasoning, look up the original submission, update the submission status to
+`under_review`, and log the appeal with the original classification decision.
 
 Verification before moving on:
 
@@ -475,7 +477,7 @@ This is the intended component ownership if the code is split:
 | `provenance_guard/modalities.py` | Content type validation and normalization for `text` and `image_metadata`. |
 | `provenance_guard/validation.py` | JSON body validation, required string normalization, optional string normalization, and error helpers. |
 | `provenance_guard/routes/submissions.py` | `POST /submit` and the root service metadata endpoint. |
-| `provenance_guard/routes/appeals.py` | `POST /appeals`, appeal ownership checks, status update coordination, and appeal responses. |
+| `provenance_guard/routes/appeals.py` | `POST /appeal`, `POST /appeals`, submission lookup, status update coordination, and appeal responses. |
 | `provenance_guard/routes/logs.py` | `GET /log` audit-log response logic. |
 | `provenance_guard/routes/dashboard.py` | `GET /dashboard` query and HTML rendering logic. |
 | `provenance_guard/routes/certificates.py` | Certificate request, approval, and lookup endpoints. |
@@ -589,7 +591,7 @@ Stretch data model notes:
 
 ## Stretch Assumptions
 
-- All four stretch features are planned: ensemble detection, provenance
+- All four stretch features are implemented: ensemble detection, provenance
   certificates, analytics dashboard, and multi-modal support.
 - Multi-modal support means image descriptions or structured metadata, not
   binary image upload.

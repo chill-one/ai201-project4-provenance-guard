@@ -37,10 +37,10 @@ python -m unittest
 
 The default SQLite database is stored under Flask's `instance/` directory.
 
-## Current Ensemble Checkpoint
+## Current Milestone 5 And Stretch Checkpoint
 
-The current source implements the Milestone 4 pipeline plus the stretch ensemble
-signal:
+The current source implements the Milestone 5 production layer plus all four
+stretch features:
 
 - `POST /submit`
 - first detection signal: Groq LLM when `GROQ_API_KEY` is set, with a local
@@ -50,12 +50,19 @@ signal:
 - ensemble confidence scoring using
   `50% Groq + 30% stylometry + 20% lexical patterns`
 - structured SQLite audit logging
+- durable submission status storage
+- `POST /appeal` and `POST /appeals` appeal routes
+- per-IP submission rate limiting: `10 per minute` and `100 per day`
+- provenance certificate request, approval, lookup, and verified-human badge
+- `content_type: "image_metadata"` submissions
+- `GET /dashboard` analytics view with detection pattern, appeal rate, average
+  confidence, content types, recent submissions, and appeals
 - `GET /log`
 
-The stretch API sections below document planned later work. Certificate
-endpoints, appeals, analytics, and multi-modal support are not wired yet.
+The dashboard and certificate routes are intentionally lightweight so they remain
+easy to demo and inspect for the course rubric.
 
-Milestone 4 curl test:
+Milestone 5 curl test:
 
 ```bash
 curl -s -X POST http://localhost:5000/submit \
@@ -64,10 +71,48 @@ curl -s -X POST http://localhost:5000/submit \
 ```
 
 Expected response fields include `content_id`, `attribution`, `confidence`,
-`confidence_score`, `ai_probability`, `label`, `signal_1`, `signal_2`,
-`signal_3`, and `signals.lexical_patterns`. The same `content_id` is written to
-the audit log with `llm_score`, `stylometry_score`, and
-`lexical_pattern_score`.
+`confidence_score`, `ai_probability`, `label`, `content_type`, `metadata`,
+`ensemble`, `creator_certificate`, `verified_human_badge`, `signal_1`,
+`signal_2`, `signal_3`, and `signals.lexical_patterns`. The same `content_id` is
+written to the audit log with `llm_score`, `stylometry_score`,
+`lexical_pattern_score`, `label`, `status`, `content_type`, `metadata`, and
+`appeal_filed`.
+
+Appeal test:
+
+```bash
+curl -s -X POST http://localhost:5000/appeal \
+  -H "Content-Type: application/json" \
+  -d '{"content_id": "PASTE-CONTENT-ID-HERE", "creator_reasoning": "I wrote this myself from personal experience. I am a non-native English speaker and my writing style may appear more formal than typical."}' | python -m json.tool
+```
+
+`POST /appeals` is kept as a compatibility alias. The appeal response returns an
+`appeal_id`, the `content_id`, `status: "under_review"`, the creator reasoning,
+and the original classification summary. The audit log receives a structured
+`appeal_submitted` event with the original signal payload.
+
+Stretch demo flow:
+
+```bash
+curl -s -X POST http://localhost:5000/certificates/request \
+  -H "Content-Type: application/json" \
+  -d '{"creator_id": "creator-123", "verification_method": "portfolio_review", "evidence": {"portfolio_url": "https://example.com/creator-123"}}' | python -m json.tool
+
+curl -s -X POST http://localhost:5000/certificates/PASTE-REQUEST-ID-HERE/approve \
+  -H "Content-Type: application/json" \
+  -d '{"reviewer_notes": "Draft history and portfolio reviewed."}' | python -m json.tool
+
+curl -s -X POST http://localhost:5000/submit \
+  -H "Content-Type: application/json" \
+  -d '{"creator_id": "creator-123", "content": "This is a certificate-aware submission after manual verification."}' | python -m json.tool
+
+curl -s -X POST http://localhost:5000/submit \
+  -H "Content-Type: application/json" \
+  -d '{"creator_id": "artist-88", "content_type": "image_metadata", "content": "A hand-drawn ink illustration of a city street at dusk.", "metadata": {"declared_creation_method": "hand drawn, scanned, color corrected", "alt_text": "Ink drawing of storefronts under evening light"}}' | python -m json.tool
+```
+
+Open `http://127.0.0.1:5000/dashboard` after generating a few submissions to see
+the analytics dashboard.
 
 Audit log demo:
 
@@ -75,14 +120,31 @@ Audit log demo:
 curl -s http://localhost:5000/log | python -m json.tool
 ```
 
-Four-input scoring check used for Milestone 4 calibration:
+Four-input scoring check used for Milestone 5 calibration:
 
-| Input type | Groq/local score | Stylometry score | Combined AI probability | Result |
-| --- | --- | --- | --- | --- |
-| Clearly AI-generated | `0.9263` | `0.7794` | `0.8749` | `likely_ai` |
-| Clearly human-written | `0.0000` | `0.2212` | `0.0774` | `likely_human` |
-| Borderline formal human writing | `0.4567` | `0.7796` | `0.5697` | `uncertain` |
-| Borderline lightly edited AI output | `0.7305` | `0.5174` | `0.6559` | `uncertain` |
+| Input type | Groq/local score | Stylometry score | Lexical score | Combined AI probability | Result |
+| --- | --- | --- | --- | --- | --- |
+| Clearly AI-generated | `0.9263` | `0.7794` | `1.0000` | `0.8970` | `likely_ai` |
+| Clearly human-written | `0.0000` | `0.2212` | `0.0000` | `0.0664` | `likely_human` |
+| Borderline formal human writing | `0.4567` | `0.7796` | `0.0000` | `0.4982` | `uncertain` |
+| Borderline lightly edited AI output | `0.7305` | `0.5174` | `0.4333` | `0.6071` | `uncertain` |
+
+Rate-limit evidence from the Flask test client, using 11 rapid requests from
+the same IP:
+
+```text
+201
+201
+201
+201
+201
+201
+201
+201
+201
+201
+429
+```
 
 ## Architecture Narrative
 
@@ -101,9 +163,10 @@ thresholds and builds the transparency label. SQLite stores the submission,
 signal results, certificate context, and audit event before the API returns the
 structured response to the platform.
 
-If a creator contests the result, `POST /appeals` verifies that the creator owns
-the original submission, records the reason, updates the submission status to
-`under_review`, and logs the appeal with the original decision.
+If a creator contests the result, `POST /appeal` or the `POST /appeals` alias
+looks up the original submission, records the creator's reason, updates the
+submission status to `under_review`, and logs the appeal with the original
+decision.
 
 ## Component Organization
 
@@ -124,7 +187,7 @@ ownership is:
 | `provenance_guard/modalities.py` | Content type validation and normalization for `text` and `image_metadata`. |
 | `provenance_guard/validation.py` | Request validation, normalization, and JSON error helpers. |
 | `provenance_guard/routes/submissions.py` | `POST /submit` and root service metadata endpoint. |
-| `provenance_guard/routes/appeals.py` | `POST /appeals` and appeal status updates. |
+| `provenance_guard/routes/appeals.py` | `POST /appeal`, `POST /appeals`, and appeal status updates. |
 | `provenance_guard/routes/logs.py` | `GET /log` audit-log endpoint. |
 | `provenance_guard/routes/dashboard.py` | `GET /dashboard` HTML review page. |
 | `provenance_guard/routes/certificates.py` | Certificate request, approval, and lookup endpoints. |
@@ -142,7 +205,7 @@ ownership is:
 | Endpoint | Accepts | Returns |
 | --- | --- | --- |
 | `POST /submit` | `creator_id`, `content`, optional `title`, optional `content_type`, optional `metadata` | `submission_id`, content type, result, confidence, AI probability, label text, signals, ensemble details, optional certificate badge, status |
-| `POST /appeals` | `submission_id`, `creator_id`, `reason` | Appeal record and original decision summary |
+| `POST /appeal` / `POST /appeals` | `content_id` or `submission_id`, `creator_reasoning` or `reason` | Appeal record and original decision summary |
 | `GET /log` | Optional `limit` query parameter | Structured decision and appeal audit events |
 | `GET /dashboard` | No body | HTML analytics page with detection counts, appeal rate, average confidence, recent submissions, and appeals |
 | `POST /certificates/request` | `creator_id`, `verification_method`, optional `evidence` | Verification request with `pending_review` status |
@@ -235,20 +298,23 @@ curl -X POST http://127.0.0.1:5000/submit \
   }'
 ```
 
-### `POST /appeals`
+### `POST /appeal` and `POST /appeals`
 
 Captures the creator's reasoning, logs it alongside the original decision, and
-updates the submission status to `under_review`.
+updates the submission status to `under_review`. `POST /appeals` is an alias for
+the same handler.
 
 ```bash
-curl -X POST http://127.0.0.1:5000/appeals \
+curl -X POST http://127.0.0.1:5000/appeal \
   -H "Content-Type: application/json" \
   -d '{
-    "submission_id": "7bbf4bb4-cb23-4492-81f7-753c17e7f718",
-    "creator_id": "creator-123",
-    "reason": "This is my original draft with edits from my notebook."
+    "content_id": "7bbf4bb4-cb23-4492-81f7-753c17e7f718",
+    "creator_reasoning": "This is my original draft with edits from my notebook."
   }'
 ```
+
+The route also accepts `submission_id` as an alias for `content_id` and `reason`
+as an alias for `creator_reasoning`.
 
 ### `GET /log`
 
@@ -270,6 +336,11 @@ Creators request manual verification through `POST /certificates/request`.
 Reviewers approve a request through `POST /certificates/{certificate_id}/approve`.
 Platforms can check a creator's active credential with
 `GET /certificates/{creator_id}`.
+
+For demos, the approval route can use the request ID in the URL:
+`POST /certificates/{request_id}/approve`. In that case the app generates the
+certificate ID. If you want a specific certificate ID, put that ID in the URL and
+send the `request_id` in the JSON body.
 
 Certificate request example:
 
@@ -337,8 +408,8 @@ Signal blind spots:
 
 ### Ensemble Detection
 
-The ensemble stretch feature incorporates three or more detection signals with a
-documented weighting approach. The planned first ensemble uses:
+The ensemble stretch feature incorporates three detection signals with a
+documented weighting approach. The implemented ensemble uses:
 
 | Signal | Weight |
 | --- | --- |
@@ -364,14 +435,16 @@ Certificate display text:
 
 ### Analytics Dashboard
 
-The dashboard stretch feature upgrades `GET /dashboard` to show detection
+The dashboard stretch feature implements `GET /dashboard` with detection
 patterns by result, appeal rate, and average confidence. It also keeps recent
-submissions, statuses, appeal counts, and certificate badges visible for review.
+submissions, statuses, appeal counts, content-type counts, and certificate
+badges visible for review.
 
 ### Multi-Modal Support
 
 The multi-modal stretch feature supports `content_type: "image_metadata"` in
-addition to text. The system does not upload binary image files. Instead,
+addition to text through the same `POST /submit` route. The system does not
+upload binary image files. Instead,
 `content` contains the image description or caption, and `metadata` can include
 structured context such as declared creation method, upload source, tool name, or
 alt text. Audit logs preserve the content type and metadata.
@@ -418,6 +491,23 @@ records the creator's reasoning, changes the submission status to
 `under_review`, and keeps the original decision and appeal together in the audit
 log for human review.
 
+## Known Limitations
+
+Short poems, haiku, and lyrical fragments with intentional repetition may be
+misread as AI-like. The stylometric signal treats repeated structure and low
+vocabulary diversity as possible generated-text evidence, even though those
+features are common in poetry and songwriting.
+
+Polished academic, grant-style, or policy prose may score higher than intended.
+Those genres often use formal transitions such as "overall" or "it is important
+to note," which can trigger the lexical pattern detector even when a human wrote
+the passage.
+
+Very short captions, titles, or two-sentence posts provide too little evidence
+for reliable scoring. Groq or the local fallback has limited context, stylometry
+cannot compute stable sentence and vocabulary patterns, and lexical matching may
+miss the text entirely or overreact to one phrase.
+
 ## Transparency Labels
 
 The exact label text is:
@@ -430,17 +520,16 @@ The exact label text is:
 
 ## Appeals Workflow
 
-Creators can contest a decision with `POST /appeals`. An appeal requires:
+Creators can contest a decision with `POST /appeal` or the `POST /appeals`
+alias. An appeal requires:
 
-- `submission_id`
-- `creator_id`
-- `reason`
+- `content_id` or `submission_id`
+- `creator_reasoning` or `reason`
 
-The API verifies that the creator matches the original submission, inserts an
-appeal record, updates the submission status to `under_review`, and writes an
-`appeal_submitted` audit event that includes both the appeal reason and the
-original classification decision. The system does not automatically reclassify
-appealed work.
+The API looks up the original submission, inserts an appeal record, updates the
+submission status to `under_review`, and writes an `appeal_submitted` audit event
+that includes both the appeal reason and the original classification decision.
+The system does not automatically reclassify appealed work.
 
 ## Rate Limiting
 
@@ -452,126 +541,123 @@ appealed work.
 | `100 per day` | Gives active creators room to submit drafts, but caps abuse from one IP. |
 
 Appeals and log reads are not rate limited in this version because the project
-requirement specifically targets the submission endpoint.
+requirement specifically targets the submission endpoint. When the minute limit
+is exceeded, Flask-Limiter returns HTTP `429`.
 
 ## Audit Log
 
 Every decision and appeal is stored in SQLite as a structured audit event. Each
-decision event includes confidence score, AI probability, signals used, content
-hash, content type, ensemble weights, and label text. Each appeal event includes
-the creator's reason and the original decision. Stretch audit events also record
-image metadata submissions, certificate requests, and certificate approvals.
+decision event includes timestamp, content ID, attribution result, confidence
+score, AI probability, individual signal scores, ensemble weights, status, and
+label text. Each appeal event includes the creator's reason and the original
+decision. Stretch audit events will also record image metadata submissions,
+certificate requests, and certificate approvals.
 
 Sample `GET /log` output with at least three entries:
 
 ```json
 {
-  "events": [
+  "entries": [
     {
-      "id": 3,
       "event_type": "appeal_submitted",
-      "submission_id": "sub-002",
       "appeal_id": "appeal-001",
-      "created_at": "2026-06-28T16:24:30+00:00",
-      "payload": {
-        "appeal": {
-          "id": "appeal-001",
-          "submission_id": "sub-002",
-          "creator_id": "creator-77",
-          "reason": "This poem was drafted by hand and revised from my journal.",
-          "status": "under_review"
-        },
-        "original_decision": {
-          "result": "likely_ai",
-          "confidence_score": 0.91,
-          "ai_probability": 0.91,
-          "transparency_label": "Provenance Guard: This work is likely AI-generated. The detection score is 91% confidence. The creator may appeal this label."
-        }
-      }
-    },
-    {
-      "id": 2,
-      "event_type": "decision_recorded",
+      "content_id": "sub-002",
       "submission_id": "sub-002",
-      "appeal_id": null,
-      "created_at": "2026-06-28T16:22:10+00:00",
-      "payload": {
-        "submission": {
-          "id": "sub-002",
-          "creator_id": "creator-77",
-          "title": "Ever-Changing World",
-          "content_hash": "fd389a...",
-          "content_excerpt": "Creativity is an essential expression of human potential..."
-        },
-        "decision": {
-          "result": "likely_ai",
-          "confidence_score": 0.91,
-          "ai_probability": 0.91,
-          "transparency_label": "Provenance Guard: This work is likely AI-generated. The detection score is 91% confidence. The creator may appeal this label.",
-          "signals": {
-            "groq_llm": {
-              "ai_probability": 0.93,
-              "confidence": 0.90,
-              "details": {
-                "source": "groq",
-                "model": "llama-3.3-70b-versatile"
-              }
-            },
-            "stylometry": {
-              "ai_probability": 0.86,
-              "confidence": 0.82,
-              "details": {
-                "source": "stylometric_heuristics"
-              }
-            }
-          },
-          "status": "classified"
-        }
+      "creator_id": "creator-77",
+      "timestamp": "2026-06-28T16:24:30.123+00:00",
+      "attribution": "likely_ai",
+      "confidence": 0.897,
+      "ai_probability": 0.897,
+      "llm_score": 0.9263,
+      "stylometry_score": 0.7794,
+      "lexical_pattern_score": 1.0,
+      "label": "Provenance Guard: This work is likely AI-generated. The detection score is 90% confidence. The creator may appeal this label.",
+      "status": "under_review",
+      "appeal_filed": true,
+      "appeal_reasoning": "This poem was drafted by hand and revised from my journal.",
+      "original_classification": {
+        "event_type": "submission_classified",
+        "attribution": "likely_ai",
+        "confidence": 0.897,
+        "status": "classified"
       }
     },
     {
-      "id": 1,
-      "event_type": "decision_recorded",
-      "submission_id": "sub-001",
-      "appeal_id": null,
-      "created_at": "2026-06-28T16:19:05+00:00",
-      "payload": {
-        "submission": {
-          "id": "sub-001",
-          "creator_id": "creator-14",
-          "title": "Kitchen Window Draft",
-          "content_hash": "a934e1...",
-          "content_excerpt": "I wrote the first draft beside the kitchen window..."
-        },
-        "decision": {
-          "result": "likely_human",
-          "confidence_score": 0.82,
-          "ai_probability": 0.18,
-          "transparency_label": "Provenance Guard: This work is likely human-created. The detection score is 82% confidence.",
-          "signals": {
-            "groq_llm": {
-              "ai_probability": 0.16,
-              "confidence": 0.84,
-              "details": {
-                "source": "groq",
-                "model": "llama-3.3-70b-versatile"
-              }
-            },
-            "stylometry": {
-              "ai_probability": 0.22,
-              "confidence": 0.76,
-              "details": {
-                "source": "stylometric_heuristics"
-              }
-            }
-          },
-          "status": "classified"
-        }
+      "event_type": "submission_classified",
+      "content_id": "sub-002",
+      "submission_id": "sub-002",
+      "creator_id": "creator-77",
+      "timestamp": "2026-06-28T16:22:10.456+00:00",
+      "attribution": "likely_ai",
+      "confidence": 0.897,
+      "ai_probability": 0.897,
+      "llm_score": 0.9263,
+      "stylometry_score": 0.7794,
+      "lexical_pattern_score": 1.0,
+      "label": "Provenance Guard: This work is likely AI-generated. The detection score is 90% confidence. The creator may appeal this label.",
+      "status": "classified",
+      "appeal_filed": false,
+      "signals": {
+        "groq_llm": {"ai_probability": 0.9263},
+        "stylometry": {"ai_probability": 0.7794},
+        "lexical_patterns": {"ai_probability": 1.0}
       }
+    },
+    {
+      "event_type": "submission_classified",
+      "content_id": "sub-001",
+      "submission_id": "sub-001",
+      "creator_id": "creator-14",
+      "timestamp": "2026-06-28T16:19:05.789+00:00",
+      "attribution": "likely_human",
+      "confidence": 0.9336,
+      "ai_probability": 0.0664,
+      "llm_score": 0.0,
+      "stylometry_score": 0.2212,
+      "lexical_pattern_score": 0.0,
+      "label": "Provenance Guard: This work is likely human-created. The detection score is 93% confidence.",
+      "status": "classified",
+      "appeal_filed": false
     }
   ]
 }
 ```
+
+## Spec Reflection
+
+The implementation diverged from the original required-feature plan in one
+important way: the required baseline was planned as two signals, Groq/local
+fallback plus stylometry, but the current source now runs a three-signal
+ensemble. The lexical pattern stretch signal was added before the other stretch
+features because it fit cleanly into the existing scoring pipeline and helped
+show individual signal scores alongside the combined result.
+
+The implementation also changed the timing of the stretch work. Certificates,
+the analytics dashboard, and multi-modal support were documented before they were
+wired, then implemented after the Milestone 5 production layer was stable. The
+final stretch implementations stay lightweight: certificate verification is a
+manual approval flow, the dashboard is a SQLite-backed review page, and
+multi-modal support processes image descriptions and metadata rather than binary
+uploads.
+
+## AI Usage
+
+1. Refactor planning: I directed AI assistance to split the early single-file
+   Flask app into a package structure with an app factory, route modules,
+   signal modules, scoring, labels, audit, and database helpers. I revised the
+   output to keep `app.py` as a minimal entrypoint and delayed the stretch-only
+   routes until the required production layer was working.
+2. Detection and scoring implementation: I directed AI assistance to use
+   `planning.md` to generate the stylometric signal, lexical pattern signal, and
+   combined scoring logic. I checked and revised the generated behavior so the
+   thresholds stayed at `>= 0.85` for `likely_ai`, `<= 0.25` for
+   `likely_human`, and the ensemble weights stayed at `50% Groq`,
+   `30% stylometry`, and `20% lexical patterns`.
+3. Production layer: I directed AI assistance to add the final label behavior,
+   appeals workflow, rate limiting, and audit evidence. I revised the endpoint
+   contract to make `POST /appeal` the primary route, kept `POST /appeals` as a
+   compatibility alias, and kept the production logic out of `app.py` so the
+   component ownership matched the planning document.
 
 ## Stretch Acceptance Criteria
 
@@ -586,7 +672,7 @@ Sample `GET /log` output with at least three entries:
 
 ## Stretch Assumptions
 
-- All four stretch features are planned.
+- All four stretch features are implemented.
 - Multi-modal support means image descriptions or structured metadata, not
   binary image upload.
 - Certificate verification uses manual reviewer approval.

@@ -7,6 +7,8 @@ from provenance_guard.config import DEFAULT_DATABASE_NAME
 from provenance_guard.db import close_db, init_db
 from provenance_guard.extensions import limiter
 from provenance_guard.routes.appeals import appeals_bp
+from provenance_guard.routes.certificates import certificates_bp
+from provenance_guard.routes.dashboard import dashboard_bp
 from provenance_guard.routes.logs import logs_bp
 from provenance_guard.routes.submissions import submissions_bp
 
@@ -36,6 +38,8 @@ def create_app(test_config=None):
 
     app.register_blueprint(submissions_bp)
     app.register_blueprint(appeals_bp)
+    app.register_blueprint(certificates_bp)
+    app.register_blueprint(dashboard_bp)
     app.register_blueprint(logs_bp)
 
     return app
