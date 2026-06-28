@@ -7,42 +7,53 @@ SUBMISSION FLOW
 
 Creative platform
       |
-      | POST /submit: creator_id, title, raw text content
+      | POST /submit: creator_id, title, content, content_type, metadata
       v
 Flask API validation + Flask-Limiter
       |
-      | validated metadata + raw text
+      | validated metadata + raw content
+      v
+Content modality normalizer
+text or image_metadata -> normalized detection text + metadata_json
+      |
+      | normalized text + content_type + metadata_json
       v
 Detection pipeline
       |
-      | raw text
-      +------------------------------+
-      |                              |
-      v                              v
-Groq LLM signal                 Stylometric signal
-semantic/style judgment         sentence/vocabulary/punctuation stats
-      |                              |
-      | groq ai_probability,         | stylometry ai_probability,
-      | confidence, rationale        | confidence, metrics
-      +--------------+---------------+
-                     |
-                     v
-Weighted confidence scoring
-65% Groq + 35% stylometry
+      | normalized text
+      +------------------------------+------------------------------+
+      |                              |                              |
+      v                              v                              v
+Groq LLM signal                 Stylometric signal             Lexical pattern signal
+semantic/style judgment         sentence/vocabulary stats      generic/template wording
+      |                              |                              |
+      | groq ai_probability,         | stylometry ai_probability,   | lexical ai_probability,
+      | confidence, rationale        | confidence, metrics          | confidence, matched patterns
+      +--------------+---------------+---------------+--------------+
+                                                     |
+                                                     v
+Ensemble confidence scoring
+50% Groq + 30% stylometry + 20% lexical patterns
                      |
                      | combined ai_probability, result, confidence_score
                      v
+Creator certificate lookup
+optional active verified-human certificate
+                     |
+                     | result + confidence_score + certificate status
+                     v
 Transparency label builder
                      |
-                     | reader-facing label text
+                     | reader-facing label text + optional verified-human badge
                      v
 SQLite persistence
-submissions, signal_results, audit_events
+submissions, signal_results, certificates, audit_events
                      |
                      | stored decision + structured audit event
                      v
 Structured JSON response to platform
-submission_id, result, confidence_score, ai_probability, label, signals, status
+submission_id, content_type, result, confidence_score, ai_probability,
+label, signals, ensemble, optional creator_certificate, status
 
 
 APPEAL FLOW
@@ -70,34 +81,61 @@ appeal_submitted event
       | appeal JSON with original result/confidence/label
       v
 Structured JSON response to creator
+
+
+ANALYTICS FLOW
+
+Reviewer/admin
+      |
+      | GET /dashboard
+      v
+Analytics dashboard route
+      |
+      | aggregate query
+      v
+SQLite
+submissions, appeals, signal_results, certificates
+      |
+      | result counts, appeal rate, average confidence
+      v
+Dashboard HTML response
 ```
 
 ## Architecture Narrative
 
-A single piece of text starts at the creative platform, which calls
-`POST /submit` with the creator ID, optional title, and raw text content. The
-Flask API is the entrypoint. It checks that the request is valid JSON, confirms
-the required fields are present, and applies the Flask-Limiter rules so one IP
-cannot flood the classifier.
+A single submission starts at the creative platform, which calls `POST /submit`
+with the creator ID, optional title, content, optional `content_type`, and
+optional metadata. The default `content_type` is `text`. For the multi-modal
+stretch feature, `image_metadata` submissions treat `content` as the image
+description or caption and store optional structured metadata with the decision.
+The Flask API checks that the request is valid JSON, confirms the required
+fields are present, and applies the Flask-Limiter rules so one IP cannot flood
+the classifier.
 
-After validation, the API passes the raw text into the detection pipeline. The
-pipeline runs two components against the same content. The Groq LLM signal asks
+After validation, a modality normalizer turns the submission into the text that
+the detection signals can inspect. The stretch ensemble runs three components
+against the same normalized content. The Groq LLM signal asks
 `llama-3.3-70b-versatile` for an AI probability, confidence, rationale, and
 evidence. The stylometric signal computes structural metrics such as sentence
-length uniformity, vocabulary diversity, repetition, and punctuation variety.
+length uniformity, vocabulary diversity, repetition, and punctuation variety. The
+lexical pattern signal checks for generic AI-like wording, stock transitions,
+and repeated template language.
 
 The combined AI probability is converted into a result and confidence score.
 High AI labels require `ai_probability >= 0.85`, human labels require
 `ai_probability <= 0.25`, and everything else remains uncertain. The label
-builder turns that decision into reader-facing plain language. The API stores the
-submission, individual signal results, and structured audit event in SQLite
-before returning the classification response.
+builder turns that decision into reader-facing plain language. If the creator has
+an active provenance certificate, the response also includes the separate
+verified-human badge text. The API stores the submission, individual signal
+results, certificate context, and structured audit event in SQLite before
+returning the classification response.
 
 If a creator appeals, `POST /appeals` verifies the creator owns the original
 submission, records the creator's reason, updates the submission status to
 `under_review`, and writes an audit event that includes the appeal and the
 original decision. Automated reclassification is intentionally out of scope for
-the required version.
+the required version. The stretch analytics dashboard reads the same SQLite data
+to show detection counts, appeal rate, and average confidence.
 
 ## Detection Signal Decisions
 
@@ -105,10 +143,21 @@ the required version.
 | --- | --- | --- | --- |
 | Groq LLM classifier | Holistic semantic and stylistic cues: coherence, tone, phrasing, genericness, and whether the piece reads like generated text. | LLMs can compare the whole passage against broad patterns from human and AI writing, including clues that are difficult to hand-code. | It can be overconfident, influenced by prompt wording, wrong about unusual human styles, and dependent on Groq availability. It cannot prove authorship. |
 | Stylometric heuristics | Sentence length uniformity, type-token ratio, repetition, punctuation density, and punctuation variety. | AI writing often has smoother structure, more uniform sentence patterns, and repeated generic phrasing; human drafts often have more uneven rhythm and idiosyncratic word choice. | It misses meaning, intent, and revision history. Short text is especially weak. A careful human can write uniformly, and an AI system can imitate messy human style. |
+| Lexical pattern detector | Generic AI-like phrases, stock transitions, repeated framing language, and template-like wording. | Generated text often leans on reusable connective phrases and polished generic language, especially in explanations, captions, and summaries. | It can penalize legitimate formal writing, miss newer model phrasing, and cannot detect AI text that has been heavily edited or intentionally varied. |
 
-The two signals are distinct because one is model-based semantic judgment and
-the other is measurable text structure. They can disagree; disagreement is a
-reason to return an uncertain label rather than force a binary verdict.
+The required baseline uses the Groq and stylometric signals. The ensemble
+stretch feature adds lexical pattern detection and uses documented weights:
+
+| Signal | Ensemble weight |
+| --- | --- |
+| Groq LLM classifier | `0.50` |
+| Stylometric heuristics | `0.30` |
+| Lexical pattern detector | `0.20` |
+
+The weights sum to `1.0`. The signals remain distinct because one is model-based
+semantic judgment, one is measurable text structure, and one is phrase-level
+pattern matching. They can disagree; disagreement is a reason to return an
+uncertain label rather than force a binary verdict.
 
 ## False Positive Walkthrough
 
@@ -134,11 +183,62 @@ dashboard.
 
 | Endpoint | Accepts | Returns | Purpose |
 | --- | --- | --- | --- |
-| `POST /submit` | JSON object with `creator_id`, `content`, optional `title` | `submission_id`, `result`, `confidence_score`, `ai_probability`, `transparency_label`, `signals`, `status` | Classify text and return the label a reader would see. |
+| `POST /submit` | JSON object with `creator_id`, `content`, optional `title`, optional `content_type`, optional `metadata` | `submission_id`, `content_type`, `result`, `confidence_score`, `ai_probability`, `transparency_label`, `signals`, `ensemble`, optional `creator_certificate`, optional `verified_human_badge`, `status` | Classify text or image metadata and return the label a reader would see. |
 | `POST /appeals` | JSON object with `submission_id`, `creator_id`, `reason` | Appeal record plus original decision summary | Let creators contest a classification and move the submission to `under_review`. |
 | `GET /log` | Optional `limit` query parameter | Structured audit events | Show stored decision and appeal evidence. |
-| `GET /dashboard` | No body | HTML page | Review recent submissions, results, statuses, and appeal counts. |
+| `GET /dashboard` | No body | HTML page with result counts, appeal rate, average confidence, recent submissions, and certificate badges | Review detection patterns and appeal trends. |
+| `POST /certificates/request` | JSON object with `creator_id`, `verification_method`, optional `evidence` | Verification request with `pending_review` status | Let a creator request a verified-human credential. |
+| `POST /certificates/{certificate_id}/approve` | JSON object with reviewer/admin notes | Active certificate record | Approve a manual verification request. |
+| `GET /certificates/{creator_id}` | No body | Active certificate status or no active certificate | Let the platform check whether a creator has a verified-human credential. |
 | `GET /` | No body | Service metadata and endpoint list | Small health/discovery endpoint. |
+
+## Stretch Feature Plan
+
+### Ensemble Detection
+
+The required version classifies with two signals. The stretch version adds a
+third lexical pattern signal and returns an `ensemble` object that records signal
+names and weights. Final AI probability is calculated as:
+
+```text
+(0.50 * groq_llm) + (0.30 * stylometry) + (0.20 * lexical_patterns)
+```
+
+The lexical signal scans normalized content for generic AI-like wording, stock
+transitions, and repeated template language. It should not override the other
+signals alone; it adds useful evidence when the LLM and stylometric signals are
+mixed.
+
+### Provenance Certificate
+
+A creator can request a verified-human credential through
+`POST /certificates/request`. A reviewer approves it through
+`POST /certificates/{certificate_id}/approve`. Once active, the certificate is
+looked up during `POST /submit` and included in the response as
+`creator_certificate` plus this separate display text:
+
+```text
+"Verified Human: This creator completed an additional Provenance Guard verification step. Certificate ID: {certificate_id}."
+```
+
+This badge does not replace the transparency label. It gives readers additional
+creator context while the content classification label remains visible.
+
+### Analytics Dashboard
+
+The dashboard stretch feature upgrades `GET /dashboard` from a simple log viewer
+to an analytics page backed by SQLite. It should show detection counts by result,
+appeal rate, average confidence, recent submissions, and certificate badges for
+verified creators.
+
+### Multi-Modal Support
+
+`POST /submit` accepts `content_type`, defaulting to `text`. The stretch version
+also supports `image_metadata`. For `image_metadata`, `content` is the image
+description or caption, and optional `metadata` stores structured fields such as
+tool name, upload source, declared creation method, or alt text. The detection
+pipeline still evaluates normalized text, but audit logs preserve the original
+content type and metadata.
 
 ## Components
 
@@ -148,9 +248,13 @@ dashboard.
 | Flask-Limiter | Per-IP rate limits on `POST /submit`: `10 per minute` and `100 per day`. |
 | Groq signal | Uses `llama-3.3-70b-versatile` to estimate AI probability from semantic and stylistic context. |
 | Stylometric signal | Computes sentence uniformity, type-token ratio, repetition, and punctuation variety in pure Python. |
-| Scoring layer | Combines signal scores, applies thresholds, and generates confidence-aware labels. |
+| Lexical pattern signal | Detects generic AI-like wording, stock transitions, and repeated template language. |
+| Scoring layer | Combines signal scores, applies thresholds, records ensemble weights, and generates confidence-aware labels. |
+| Certificate service | Handles creator verification requests, approval, active certificate lookup, and verified-human badge text. |
+| Modality normalizer | Converts `text` and `image_metadata` submissions into normalized detection input while preserving content type and metadata. |
+| Analytics service | Aggregates detection counts, appeal rate, and average confidence for the dashboard. |
 | SQLite store | Persists submissions, signal details, appeals, and audit events. |
-| Dashboard | Simple HTML view for recent decisions and appeal status. |
+| Dashboard | HTML view for detection patterns, appeal rate, average confidence, recent decisions, certificate badges, and appeal status. |
 
 ## Proposed File Organization
 
@@ -166,13 +270,18 @@ This is the intended component ownership if the code is split:
 | `provenance_guard/labels.py` | Transparency label templates and label-building logic. |
 | `provenance_guard/scoring.py` | Signal weighting, AI probability combination, confidence calculation, and final result thresholds. |
 | `provenance_guard/audit.py` | Audit event creation and audit event serialization. |
+| `provenance_guard/certificates.py` | Verification request creation, manual approval, active certificate lookup, and badge text generation. |
+| `provenance_guard/analytics.py` | Dashboard aggregate calculations for detection counts, appeal rate, and average confidence. |
+| `provenance_guard/modalities.py` | Content type validation and normalization for `text` and `image_metadata`. |
 | `provenance_guard/validation.py` | JSON body validation, required string normalization, optional string normalization, and error helpers. |
 | `provenance_guard/routes/submissions.py` | `POST /submit` and the root service metadata endpoint. |
 | `provenance_guard/routes/appeals.py` | `POST /appeals`, appeal ownership checks, status update coordination, and appeal responses. |
 | `provenance_guard/routes/logs.py` | `GET /log` audit-log response logic. |
 | `provenance_guard/routes/dashboard.py` | `GET /dashboard` query and HTML rendering logic. |
+| `provenance_guard/routes/certificates.py` | Certificate request, approval, and lookup endpoints. |
 | `provenance_guard/signals/groq_signal.py` | Groq LLM classification request, response parsing, and Groq-specific error handling. |
 | `provenance_guard/signals/stylometry.py` | Sentence, vocabulary, repetition, and punctuation heuristic scoring. |
+| `provenance_guard/signals/lexical_patterns.py` | Phrase-pattern matching for generic AI-like wording and template language. |
 | `provenance_guard/signals/fallback_signal.py` | Local development fallback used when Groq is missing or unavailable. |
 | `provenance_guard/templates/dashboard.html` | Dashboard HTML currently embedded in Python. |
 | `tests/test_routes.py` | Endpoint behavior tests for submit, appeals, log, dashboard, validation, and rate limits. |
@@ -186,6 +295,8 @@ submissions
 - id
 - creator_id
 - title
+- content_type
+- metadata_json
 - content_hash
 - content_excerpt
 - result
@@ -220,7 +331,36 @@ audit_events
 - appeal_id
 - payload
 - created_at
+
+certificates
+- id
+- creator_id
+- status
+- verification_method
+- reviewer_notes
+- issued_at
+- expires_at
+
+verification_requests
+- id
+- creator_id
+- verification_method
+- evidence_json
+- status
+- created_at
+- reviewed_at
 ```
+
+Stretch data model notes:
+
+- `submissions.content_type` defaults to `text` and can also be
+  `image_metadata`.
+- `submissions.metadata_json` stores optional structured metadata for
+  multi-modal submissions.
+- `certificates` stores approved verified-human credentials.
+- `verification_requests` stores pending and reviewed certificate requests.
+- `audit_events` records certificate requests, certificate approvals,
+  multi-modal submissions, appeals, and classification decisions.
 
 ## Success Criteria
 
@@ -237,3 +377,23 @@ audit_events
 - Submission rate limits are enforced and documented.
 - The audit log stores decisions, signal details, confidence scores, labels, and
   appeals in structured form.
+- Stretch ensemble responses include three signals and weights that sum to
+  `1.0`.
+- Text submissions remain backward compatible when `content_type` is omitted.
+- Image metadata submissions are accepted and audited with
+  `content_type: "image_metadata"`.
+- Approved provenance certificates appear in submission responses and dashboard
+  rows.
+- The analytics dashboard displays detection counts, appeal rate, and average
+  confidence.
+
+## Stretch Assumptions
+
+- All four stretch features are planned: ensemble detection, provenance
+  certificates, analytics dashboard, and multi-modal support.
+- Multi-modal support means image descriptions or structured metadata, not
+  binary image upload.
+- Certificate verification uses a manual approval flow suitable for a course
+  project.
+- The verified-human badge is separate from the three required transparency
+  label variants.
