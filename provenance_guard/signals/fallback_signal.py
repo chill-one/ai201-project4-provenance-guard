@@ -45,6 +45,7 @@ def run_local_signal_fallback(text):
     confidence = min(max(llm_score, 1 - llm_score), 0.72)
 
     return {
+        "ai_probability": round(llm_score, 4),
         "llm_score": round(llm_score, 4),
         "confidence": round(confidence, 4),
         "details": {

@@ -46,6 +46,7 @@ def run_groq_signal(text, groq_api_key):
     confidence = clamp(parsed.get("confidence", max(llm_score, 1 - llm_score)))
 
     return {
+        "ai_probability": round(llm_score, 4),
         "llm_score": round(llm_score, 4),
         "confidence": round(confidence, 4),
         "details": {
