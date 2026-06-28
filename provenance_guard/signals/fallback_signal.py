@@ -23,24 +23,65 @@ def run_local_signal_fallback(text):
         "in conclusion",
         "overall",
         "it is important to note",
+        "furthermore",
+        "transformative",
+        "paradigm shift",
+        "ethical implications",
+        "responsible deployment",
+        "stakeholders",
+        "various sectors",
+        "essential to consider",
         "serves as a reminder",
         "showcase",
         "underscores",
         "meaningful connection",
         "ever-changing",
+        "on one side",
+        "on the other",
+        "studies show",
+        "varies widely",
     ]
-    personal_markers = [" i ", " my ", " we ", " our ", "remember", "yesterday"]
+    formal_markers = [
+        "extensively studied",
+        "fundamental tension",
+        "unintended consequences",
+        "prolonged",
+        "mandate",
+    ]
+    personal_markers = [
+        " i ",
+        " i've ",
+        " my ",
+        " we ",
+        " our ",
+        "friend",
+        "remember",
+        "yesterday",
+    ]
+    casual_markers = [
+        "ok so",
+        "honestly",
+        "way too",
+        "probably won't",
+        "unless someone",
+        "drags me",
+        "underwhelming",
+    ]
 
     generic_hits = sum(marker in lower for marker in generic_markers)
+    formal_hits = sum(marker in lower for marker in formal_markers)
     personal_hits = sum(marker in f" {lower} " for marker in personal_markers)
+    casual_hits = sum(marker in lower for marker in casual_markers)
     repetition_score = 1 - unique_ratio if word_count else 0
 
     llm_score = clamp(
-        0.42
-        + (0.20 * uniformity)
-        + (0.18 * repetition_score)
-        + (0.15 * min(generic_hits / 3, 1))
-        - (0.15 * min(personal_hits / 3, 1))
+        0.20
+        + (0.65 * min(generic_hits / 5, 1))
+        + (0.18 * min(formal_hits / 4, 1))
+        + (0.10 * uniformity)
+        + (0.05 * repetition_score)
+        - (0.35 * min(personal_hits / 5, 1))
+        - (0.25 * min(casual_hits / 4, 1))
     )
     confidence = min(max(llm_score, 1 - llm_score), 0.72)
 
@@ -55,6 +96,8 @@ def run_local_signal_fallback(text):
             "unique_word_ratio": round(unique_ratio, 4),
             "sentence_uniformity": round(uniformity, 4),
             "generic_marker_hits": generic_hits,
+            "formal_marker_hits": formal_hits,
             "personal_marker_hits": personal_hits,
+            "casual_marker_hits": casual_hits,
         },
     }

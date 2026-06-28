@@ -26,19 +26,23 @@ def run_stylometric_signal(text):
     sentence_uniformity = 1 - clamp(sentence_stddev / max(average_sentence_length, 1))
     type_token_ratio = len(set(words)) / word_count if word_count else 0
     repetition_ratio = 1 - type_token_ratio
+    average_word_length = sum(len(word) for word in words) / word_count if word_count else 0
+    long_word_ratio = (
+        sum(1 for word in words if len(word) >= 9) / word_count if word_count else 0
+    )
     punctuation_chars = re.findall(r"[.!?,:;]", text)
     punctuation_density = len(punctuation_chars) / max(len(text), 1)
     punctuation_variety = len(set(punctuation_chars))
 
-    vocabulary_score = clamp((0.68 - type_token_ratio) / 0.45)
-    repetition_score = clamp((repetition_ratio - 0.24) / 0.36)
+    complexity_score = clamp((average_word_length - 4.5) / 2.0)
+    long_word_score = clamp(long_word_ratio / 0.25)
     punctuation_score = 1 - clamp(punctuation_variety / 5)
 
     ai_probability = clamp(
-        (0.35 * sentence_uniformity)
-        + (0.25 * vocabulary_score)
-        + (0.20 * repetition_score)
-        + (0.20 * punctuation_score)
+        (0.30 * sentence_uniformity)
+        + (0.35 * complexity_score)
+        + (0.20 * long_word_score)
+        + (0.15 * punctuation_score)
     )
     confidence = clamp(0.5 + abs(ai_probability - 0.5) * 1.4, 0.5, 0.9)
 
@@ -55,14 +59,16 @@ def run_stylometric_signal(text):
                 "sentence_uniformity": round(sentence_uniformity, 4),
                 "type_token_ratio": round(type_token_ratio, 4),
                 "repetition_ratio": round(repetition_ratio, 4),
+                "average_word_length": round(average_word_length, 4),
+                "long_word_ratio": round(long_word_ratio, 4),
                 "punctuation_density": round(punctuation_density, 4),
                 "punctuation_variety": punctuation_variety,
             },
             "weights": {
-                "sentence_uniformity": 0.35,
-                "vocabulary_diversity": 0.25,
-                "repetition": 0.20,
-                "punctuation_variety": 0.20,
+                "sentence_uniformity": 0.30,
+                "average_word_length": 0.35,
+                "long_word_ratio": 0.20,
+                "punctuation_variety": 0.15,
             },
         },
     }

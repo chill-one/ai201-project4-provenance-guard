@@ -37,21 +37,23 @@ python -m unittest
 
 The default SQLite database is stored under Flask's `instance/` directory.
 
-## Current Milestone 3 Checkpoint
+## Current Milestone 4 Checkpoint
 
-The current source implements the Milestone 3 slice:
+The current source implements the Milestone 4 slice:
 
 - `POST /submit`
 - first detection signal: Groq LLM when `GROQ_API_KEY` is set, with a local
   fallback for offline development
+- second detection signal: stylometric heuristics
+- combined confidence scoring using `65% Groq + 35% stylometry`
 - structured SQLite audit logging
 - `GET /log`
 
-The stretch API sections below document planned later work. In the current M3
-code, certificate endpoints, appeals, second/third signals, and analytics are
-not wired yet.
+The stretch API sections below document planned later work. In the current M4
+code, certificate endpoints, appeals, third signal, and analytics are not wired
+yet.
 
-Milestone 3 curl test:
+Milestone 4 curl test:
 
 ```bash
 curl -s -X POST http://localhost:5000/submit \
@@ -60,13 +62,24 @@ curl -s -X POST http://localhost:5000/submit \
 ```
 
 Expected response fields include `content_id`, `attribution`, `confidence`,
-`label`, and `signal_1`. The same `content_id` is written to the audit log.
+`confidence_score`, `ai_probability`, `label`, `signal_1`, `signal_2`, and
+`signals`. The same `content_id` is written to the audit log with both
+individual signal scores.
 
 Audit log demo:
 
 ```bash
 curl -s http://localhost:5000/log | python -m json.tool
 ```
+
+Four-input scoring check used for Milestone 4 calibration:
+
+| Input type | Groq/local score | Stylometry score | Combined AI probability | Result |
+| --- | --- | --- | --- | --- |
+| Clearly AI-generated | `0.9263` | `0.7794` | `0.8749` | `likely_ai` |
+| Clearly human-written | `0.0000` | `0.2212` | `0.0774` | `likely_human` |
+| Borderline formal human writing | `0.4567` | `0.7796` | `0.5697` | `uncertain` |
+| Borderline lightly edited AI output | `0.7305` | `0.5174` | `0.6559` | `uncertain` |
 
 ## Architecture Narrative
 

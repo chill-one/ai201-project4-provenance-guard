@@ -21,9 +21,9 @@ def parse_json_object(raw_content):
             return {}
 
 
-def clamp(value):
+def clamp(value, minimum=0.0, maximum=1.0):
     try:
         numeric = float(value)
     except (TypeError, ValueError):
-        return 0.5
-    return max(0.0, min(numeric, 1.0))
+        return minimum
+    return max(minimum, min(numeric, maximum))

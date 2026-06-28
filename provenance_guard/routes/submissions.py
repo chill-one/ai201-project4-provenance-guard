@@ -4,8 +4,10 @@ from datetime import datetime, timezone
 from flask import Blueprint, current_app, jsonify, request
 
 from provenance_guard.audit import write_audit_entry
-from provenance_guard.labels import build_preliminary_label
+from provenance_guard.labels import build_transparency_label
+from provenance_guard.scoring import combine_signals
 from provenance_guard.signals.groq_signal import run_llm_signal
+from provenance_guard.signals.stylometry import run_stylometric_signal
 from provenance_guard.validation import normalize_text
 
 submissions_bp = Blueprint("submissions", __name__)
@@ -16,7 +18,7 @@ def index():
     return jsonify(
         {
             "service": "Provenance Guard",
-            "milestone": "M3 submission endpoint + first detection signal",
+            "milestone": "M4 multi-signal confidence scoring",
             "endpoints": {
                 "submit": "POST /submit",
                 "log": "GET /log",
@@ -40,13 +42,16 @@ def submit():
     if not creator_id:
         return jsonify({"error": "creator_id is required."}), 400
 
-    signal = run_llm_signal(text, current_app.config["GROQ_API_KEY"])
+    groq_signal = run_llm_signal(text, current_app.config["GROQ_API_KEY"])
+    stylometry_signal = run_stylometric_signal(text)
+    classification = combine_signals(groq_signal, stylometry_signal)
     content_id = str(uuid.uuid4())
     timestamp = utc_now()
 
-    attribution = attribution_from_score(signal["llm_score"])
-    confidence = signal["confidence"]
-    label = build_preliminary_label(attribution, confidence)
+    attribution = classification["result"]
+    confidence = classification["confidence_score"]
+    ai_probability = classification["ai_probability"]
+    label = build_transparency_label(attribution, confidence)
 
     entry = {
         "content_id": content_id,
@@ -55,12 +60,17 @@ def submit():
         "timestamp": timestamp,
         "attribution": attribution,
         "confidence": confidence,
-        "llm_score": signal["llm_score"],
+        "ai_probability": ai_probability,
+        "llm_score": groq_signal["llm_score"],
+        "stylometry_score": stylometry_signal["ai_probability"],
         "label": label,
         "status": "classified",
-        "signal": {
-            "name": "groq_llm",
-            "details": signal["details"],
+        "signals": {
+            "groq_llm": groq_signal,
+            "stylometry": stylometry_signal,
+        },
+        "scoring": {
+            "weights": classification["weights"],
         },
     }
     write_audit_entry(entry)
@@ -74,26 +84,35 @@ def submit():
                 "title": title,
                 "attribution": attribution,
                 "confidence": confidence,
+                "confidence_score": confidence,
+                "ai_probability": ai_probability,
                 "label": label,
+                "transparency_label": label,
                 "signal_1": {
                     "name": "groq_llm",
-                    "llm_score": signal["llm_score"],
-                    "confidence": signal["confidence"],
-                    "details": signal["details"],
+                    "llm_score": groq_signal["llm_score"],
+                    "ai_probability": groq_signal["ai_probability"],
+                    "confidence": groq_signal["confidence"],
+                    "details": groq_signal["details"],
+                },
+                "signal_2": {
+                    "name": "stylometry",
+                    "ai_probability": stylometry_signal["ai_probability"],
+                    "confidence": stylometry_signal["confidence"],
+                    "details": stylometry_signal["details"],
+                },
+                "signals": {
+                    "groq_llm": groq_signal,
+                    "stylometry": stylometry_signal,
+                },
+                "scoring": {
+                    "weights": classification["weights"],
                 },
                 "status": "classified",
             }
         ),
         201,
     )
-
-
-def attribution_from_score(llm_score):
-    if llm_score >= 0.75:
-        return "likely_ai"
-    if llm_score <= 0.30:
-        return "likely_human"
-    return "uncertain"
 
 
 def utc_now():
